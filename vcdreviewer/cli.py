@@ -6,6 +6,7 @@ import sys
 
 from vcdreviewer import __version__
 from vcdreviewer.parser import VCDParseError, read_vcd
+from vcdreviewer.assertions import AssertionSuite, PROTOCOLS, rule_specs
 from vcdreviewer.report import build_report, render_report
 from vcdreviewer.timing import TimingOptions
 
@@ -47,6 +48,19 @@ def build_parser():
                         help="report output format (default: text)")
     parser.add_argument("-o", "--output", metavar="FILE",
                         help="write report to FILE instead of stdout")
+    checks = parser.add_argument_group("waveform assertions")
+    checks.add_argument("--assert", dest="assertions", action="append", default=[],
+                        metavar="EXPR", help="check a predicate or bounded implication (repeatable)")
+    checks.add_argument("--rules", action="append", default=[], metavar="FILE",
+                        help="read a JSON rule suite")
+    checks.add_argument("--protocol", action="append", choices=PROTOCOLS, default=[],
+                        help="check a handshake (repeatable)")
+    checks.add_argument("--bind", action="append", default=[], metavar="ALIAS=SIGNAL,...",
+                        help="map rule signal names to VCD references")
+    checks.add_argument("--reset", metavar="SIGNAL", help="clear history and pending checks")
+    checks.add_argument("--reset-active", choices=("high", "low"), help="default: high")
+    checks.add_argument("--fail-on-violation", action="store_true",
+                        help="exit nonzero after writing a failing assertion report")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--strict", dest="mode", action="store_const",
                        const="strict", help="reject invalid VCD (default)")
@@ -73,6 +87,13 @@ def main():
                                    clock=args.clock)
         except ValueError as error:
             parser.error(str(error))
+    if args.reset_active and not args.reset:
+        parser.error("--reset-active requires --reset")
+    try:
+        specs = rule_specs(args)
+    except (ValueError, OSError, RecursionError) as error:
+        parser.error(f"invalid assertion rules: {error}")
+    suite = AssertionSuite(specs, args.clock, timing) if specs else None
     errors = 0
 
     def diagnostic(item):
@@ -83,7 +104,7 @@ def main():
     try:
         signals, timescale, end_time = read_vcd(
             args.load, glitch_limit=args.glitch, mode=args.mode,
-            on_diagnostic=diagnostic, timing=timing,
+            on_diagnostic=diagnostic, timing=timing, assertions=suite,
             toggle_coverage=args.toggle_coverage,
         )
     except OSError as error:
@@ -111,6 +132,8 @@ def main():
         timing=timing,
         toggle_coverage=args.toggle_coverage,
     )
+    if suite:
+        report["assertions"] = suite.finish(end_time)
     rendered = render_report(report, args.format)
 
     if errors:
@@ -139,3 +162,5 @@ def main():
             sys.exit("vcdreviewer: toggle coverage N/A (no digital bits)")
         if 100 * coverage["covered_bits"] < minimum * total:
             sys.exit(f"vcdreviewer: toggle coverage below {minimum}%")
+    if args.fail_on_violation and any(row["failed"] for row in report["assertions"]):
+        sys.exit(1)

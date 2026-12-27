@@ -6,7 +6,7 @@ import re
 import warnings
 
 from vcdreviewer.checks import new_signal_stats, update_signal_stats
-from vcdreviewer.coverage import ToggleCoverage
+from vcdreviewer.coverage import ToggleCoverage, bit_indices
 from vcdreviewer.timing import TimingAnalyzer, TimingOptions
 
 UNITS = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9,
@@ -128,6 +128,7 @@ class _Parser:
         self.toggle_coverage = toggle_coverage
         self.timing = None
         self.signals = {}
+        self.assertions = None
         self.types = {}
         self.scope = []
         self.timescale = 1e-9  # existing default if no timescale is provided
@@ -265,6 +266,8 @@ class _Parser:
         elif self.toggle_coverage:
             self.signals[code]["stats"]["coverage"] = ToggleCoverage(
                 width, "".join(values[4:]) or reference)
+        if self.assertions:
+            self.signals[code]["indices"] = bit_indices(width, "".join(values[4:]) or reference)
         self.types[code] = kind
 
     def timestamp(self, token):
@@ -274,6 +277,8 @@ class _Parser:
             self.error(token, "invalid_timestamp",
                        "timestamp must be nonnegative, monotonic and within 64 bits")
             return
+        if self.assertions:
+            self.assertions.advance(time)
         self.now = time
         self.time_valid = True
 
@@ -314,6 +319,8 @@ class _Parser:
             value = fix_width(value, sig["width"])
         if not self.time_valid:
             return
+        if self.assertions and self.assertions.time is None:
+            self.assertions.advance(self.now)
         if self.timing:
             self.timing.update(code, sig, self.now, value, real)
         else:
@@ -348,7 +355,7 @@ class _Parser:
 
 
 def read_vcd(path, glitch_limit=0, *, mode="strict", on_diagnostic=None,
-             timing=None, toggle_coverage=False):
+             timing=None, toggle_coverage=False, assertions=None):
     """Return (signals, timescale, end_time), preserving the upstream API.
 
     Strict mode rejects the first invalid record. Tolerant mode reports and
@@ -364,7 +371,10 @@ def read_vcd(path, glitch_limit=0, *, mode="strict", on_diagnostic=None,
             warnings.warn(str(diagnostic), RuntimeWarning, stacklevel=2)
     with open(path, "rb") as stream:
         parser = _Parser(Tokens(stream), mode, on_diagnostic, glitch_limit, toggle_coverage)
+        parser.assertions = assertions
         parser.header()
+        if assertions:
+            assertions.bind(parser.signals)
         if timing is not None or glitch_limit > 0:
             parser.timing = TimingAnalyzer(parser.signals, timing or TimingOptions(), glitch_limit)
         parser.body()
