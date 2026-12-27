@@ -165,6 +165,19 @@ def test_protocol_remapping_and_csv_output(tmp_path):
     assert json.loads(row["snapshot"])["ack"] == "0"
 
 
+def test_csv_keeps_clock_cycles_and_assertion_deadlines(tmp_path):
+    path = trace(tmp_path, "#1 1r 1c #2 0r 0c #9 1c #10 0c #18 1c #19 0c #30 1c")
+    result = run(path, "--period", "10", "--tolerance", "1", "--toggle-coverage",
+                 "--protocol", "req-ack", "--fail-on-violation", "-f", "csv")
+    assert result.returncode == 1, result.stderr
+    rows = list(csv.DictReader(io.StringIO(result.stdout)))
+    clock = next(row for row in rows if row["signal"] == "tb.clk")
+    assert clock["row_type"] == "signal" and clock["covered_bits"] == "1"
+    assert clock["short_cycles"] == clock["normal_cycles"] == clock["long_cycles"] == "1"
+    rule, = (row for row in rows if row["row_type"] == "assertion")
+    assert (rule["failed"], rule["first_time"], rule["first_cycle"]) == ("1", "18", "3")
+
+
 def test_example_suite_text_and_exit_status():
     args = ("--rules", str(ROOT / "examples" / "rules.json"))
     result = run(EXAMPLE, *args, "--fail-on-violation")

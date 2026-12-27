@@ -120,18 +120,23 @@ def identifier(text):
 
 
 class _Parser:
-    def __init__(self, tokens, mode, diagnostic_sink, glitch_limit, toggle_coverage):
+    def __init__(
+        self, tokens, mode, diagnostic_sink, glitch_limit,
+        period=None, tolerance=0, toggle_coverage=False
+    ):
         self.tokens = tokens
         self.mode = mode
         self.sink = diagnostic_sink
         self.glitch_limit = glitch_limit
+        self.period = period
+        self.tolerance = tolerance
         self.toggle_coverage = toggle_coverage
         self.timing = None
         self.signals = {}
         self.assertions = None
         self.types = {}
         self.scope = []
-        self.timescale = 1e-9  # existing default if no timescale is provided
+        self.timescale = 1e-9
         self.seen_timescale = False
         self.now = 0
         self.time_valid = True
@@ -259,8 +264,14 @@ class _Parser:
                 self.error(fields[2], "conflicting_identifier",
                            "identifier redeclared with incompatible width or type",
                            fatal=True)
-        self.signals[code] = {"name": ".".join(self.scope + [reference]),
-                              "width": width, "stats": new_signal_stats()}
+        self.signals[code] = {
+            "name": ".".join(self.scope + [reference]),
+            "width": width,
+            "stats": new_signal_stats(
+                period=self.period,
+                tolerance=self.tolerance,
+            ),
+        }
         if kind in REAL_TYPES:
             self.signals[code]["real"] = True
         elif self.toggle_coverage:
@@ -354,8 +365,18 @@ class _Parser:
             self.error(self.dump, "unterminated_dump", "dump block missing $end at EOF")
 
 
-def read_vcd(path, glitch_limit=0, *, mode="strict", on_diagnostic=None,
-             timing=None, toggle_coverage=False, assertions=None):
+def read_vcd(
+    path,
+    glitch_limit=0,
+    *,
+    mode="strict",
+    on_diagnostic=None,
+    period=None,
+    tolerance=0,
+    timing=None,
+    toggle_coverage=False,
+    assertions=None,
+):
     """Return (signals, timescale, end_time), preserving the upstream API.
 
     Strict mode rejects the first invalid record. Tolerant mode reports and
@@ -370,7 +391,15 @@ def read_vcd(path, glitch_limit=0, *, mode="strict", on_diagnostic=None,
         def on_diagnostic(diagnostic):
             warnings.warn(str(diagnostic), RuntimeWarning, stacklevel=2)
     with open(path, "rb") as stream:
-        parser = _Parser(Tokens(stream), mode, on_diagnostic, glitch_limit, toggle_coverage)
+        parser = _Parser(
+            Tokens(stream),
+            mode,
+            on_diagnostic,
+            glitch_limit,
+            period,
+            tolerance,
+            toggle_coverage,
+        )
         parser.assertions = assertions
         parser.header()
         if assertions:

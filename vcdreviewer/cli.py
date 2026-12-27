@@ -31,6 +31,18 @@ def build_parser():
                         help="clock signal name (default: clk or clock)")
     parser.add_argument("-g", "--glitch", type=int, default=0, metavar="N",
                         help="flag pulses shorter than N ticks and X/Z excursions up to N ticks")
+    parser.add_argument(
+        "--period",
+        type=float,
+        default=None,
+        help="Expected clock period in VCD time units.",
+    )
+    parser.add_argument(
+        "--tolerance",
+        type=float,
+        default=0,
+        help="Allowed clock period deviation in VCD time units.",
+    )
     parser.add_argument("--from", dest="start", type=int, metavar="T1",
                         help="first tick to include (default: 0)")
     parser.add_argument("--to", dest="end", type=int, metavar="T2",
@@ -75,16 +87,33 @@ def build_parser():
 def main():
     parser = build_parser()
     args = parser.parse_args()
+
     if args.min_toggle_coverage is not None and not args.toggle_coverage:
         parser.error("--min-toggle-coverage requires --toggle-coverage")
+
     if args.glitch < 0:
         parser.error("--glitch must be nonnegative")
+
+    if args.period is not None and args.period <= 0:
+        raise SystemExit("Error: --period must be greater than 0.")
+
+    if args.tolerance < 0:
+        raise SystemExit("Error: --tolerance cannot be negative.")
+
+    if args.period is None and args.tolerance != 0:
+        raise SystemExit("Error: --tolerance requires --period.")
+
+    errors = 0
     timing = None
     if any(v is not None for v in (args.start, args.end, args.setup, args.bus_skew)):
         try:
-            timing = TimingOptions(start=args.start or 0, end=args.end,
-                                   setup=args.setup, bus_skew=args.bus_skew,
-                                   clock=args.clock)
+            timing = TimingOptions(
+                start=args.start or 0,
+                end=args.end,
+                setup=args.setup,
+                bus_skew=args.bus_skew,
+                clock=args.clock,
+            )
         except ValueError as error:
             parser.error(str(error))
     if args.reset_active and not args.reset:
@@ -94,7 +123,6 @@ def main():
     except (ValueError, OSError, RecursionError) as error:
         parser.error(f"invalid assertion rules: {error}")
     suite = AssertionSuite(specs, args.clock, timing) if specs else None
-    errors = 0
 
     def diagnostic(item):
         nonlocal errors
@@ -103,8 +131,14 @@ def main():
 
     try:
         signals, timescale, end_time = read_vcd(
-            args.load, glitch_limit=args.glitch, mode=args.mode,
-            on_diagnostic=diagnostic, timing=timing, assertions=suite,
+            args.load,
+            glitch_limit=args.glitch,
+            mode=args.mode,
+            on_diagnostic=diagnostic,
+            period=args.period,
+            tolerance=args.tolerance,
+            timing=timing,
+            assertions=suite,
             toggle_coverage=args.toggle_coverage,
         )
     except OSError as error:
@@ -129,13 +163,18 @@ def main():
         end_time,
         clock_name=args.clock,
         glitch_limit=args.glitch,
+        period=args.period,
+        tolerance=args.tolerance,
         timing=timing,
         toggle_coverage=args.toggle_coverage,
     )
     if suite:
         report["assertions"] = suite.finish(end_time)
-    rendered = render_report(report, args.format)
 
+    if args.period is not None and report["metadata"]["clock_signal"] is None:
+        parser.error("--period requires a clock signal, but none was found.")
+
+    rendered = render_report(report, args.format)
     if errors:
         rendered = (f"PARTIAL REPORT: {errors} parsing error(s); "
                     f"metrics may be incomplete.\n{rendered}")
